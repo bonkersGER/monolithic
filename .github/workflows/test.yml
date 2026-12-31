@@ -1,0 +1,59 @@
+name: Test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build image
+        run: docker build --pull -t lancache:test .
+
+      - name: Permissions check hook
+        run: |
+          docker run --rm --network none --memory 128m --cpus 1 --pids-limit 32 \
+            --tmpfs /data:rw,nosuid,nodev,size=8m --tmpfs /data/cache:rw,nosuid,nodev,size=8m \
+            -v "$PWD/tests/permissions-check.sh:/permissions-check.sh:ro" \
+            --entrypoint /bin/bash lancache:test /permissions-check.sh
+
+      - name: Start fake CDN and cache
+        run: |
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem -days 2 -subj /CN=s.test
+          docker network create --subnet 172.30.53.0/24 lancache-test
+          for ip in 172.30.53.2 172.30.53.3; do
+            docker run -d --name "cdn-$ip" --network lancache-test --ip "$ip" -v "$PWD:/repo:ro" \
+              python:3.12-slim python /repo/tests/integration/cdn.py 172.30.53.2 172.30.53.3 /repo/cert.pem /repo/key.pem
+          done
+          docker run -d --name cache --network lancache-test --ip 172.30.53.10 \
+            -e UPSTREAM_DNS=172.30.53.2 lancache:test
+          for _ in $(seq 60); do
+            docker exec cache curl -fs http://127.0.0.1/lancache-heartbeat && exit 0
+            sleep 2
+          done
+          echo "cache did not start"
+          exit 1
+
+      - name: Behaviour tests
+        run: |
+          docker run --rm --network lancache-test -v "$PWD/tests/integration:/tests:ro" \
+            -e PYTHONDONTWRITEBYTECODE=1 -e CACHE=172.30.53.10:80 -e CDN=172.30.53.2:80 \
+            python:3.12-slim python /tests/test_cache.py
+
+      - name: No nginx warnings about limits
+        run: |
+          if docker logs cache 2>&1 | grep -E 'worker_connections exceed|setrlimit'; then exit 1; fi
+
+      - name: Logs
+        if: failure()
+        run: |
+          docker logs cache 2>&1 | tail -n 150
+          docker exec cache tail -n 50 /data/logs/error.log /data/logs/upstream-error.log
