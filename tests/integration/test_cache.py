@@ -112,10 +112,15 @@ def test_broken_node_is_skipped():
 
 
 def test_hanging_node_is_skipped():
-    path = f"/{RUN}/hang"
+    # nginx picks the first address at random, 16 requests practically always hit the hanging one
+    bad = os.environ["CDN"].split(":")[0]
+    paths = [f"/{RUN}/hang-{i}" for i in range(16)]
     start = time.time()
-    expect_file(get(f"{path}?size=2000&hang=60", "two.test"), path, 2000)
-    expect(time.time() - start < 25, f"took {time.time() - start:.0f} s")
+    for path, r in zip(paths, POOL.map(lambda p: get(f"{p}?size=2000&hang=60&node={bad}", "two.test"), paths)):
+        expect_file(r, path, 2000)
+    took = time.time() - start
+    expect(took > 10, "no request reached the hanging node")
+    expect(took < 25, f"took {took:.0f} s")
 
 
 def test_pause_in_transfer_is_tolerated():

@@ -49,7 +49,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.simple(int(q["redir"]), Location=q["to"])
         if q.get("bad") == own_ip and (rng or "").startswith("bytes=" + q.get("from", "")):
             return self.simple(503, b"broken node")                 # only this node is broken
-        if "hang" in q and attempt == 1:                            # accept, never answer
+        if "hang" in q and q["node"] == own_ip:                     # only this node accepts and never answers
             time.sleep(float(q["hang"]))
             self.close_connection = True
             return
